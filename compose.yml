@@ -1,129 +1,62 @@
 services:
-  asciinema:
-    image: ghcr.io/asciinema/asciinema-server:20260626
-    ports:
-      - '8080:4000'
-    environment:
-      - SECRET_KEY_BASE=${SECRET_KEY_BASE}
-      - URL_HOST=${URL_HOST}
-      - URL_PORT=${URL_PORT}
-      - URL_SCHEME=http
-      - TZ=UTC
-    volumes:
-      - /srv/asciinema/asciinema:/var/lib/asciinema
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - app
-
   postgres:
     image: docker.io/library/postgres:14
     environment:
       - POSTGRES_HOST_AUTH_METHOD=trust
     volumes:
-      - /srv/asciinema/postgres:/var/lib/postgresql/data
+      - ${ASCIINEMA_DATA_DIR:-/srv/asciinema}/postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U postgres']
-      interval: 2s
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
       timeout: 5s
       retries: 10
     networks:
       - app
-
-  prometheus:
-    image: prom/prometheus
-    ports:
-      - "9090:9090"
-    volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
-      - prometheus_data:/prometheus
-    networks:
-      - monitoring
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:9090/-/ready || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
 
-  grafana:
-    image: grafana/grafana
-    ports:
-      - "3000:3000"
+  asciinema:
+    image: ghcr.io/asciinema/asciinema-server:20260626
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD}
-      - GF_USERS_ALLOW_SIGN_UP=false
+      - SECRET_KEY_BASE=${SECRET_KEY_BASE:-dev-only-change-me}
+      - URL_HOST=${URL_HOST:-casts.urdaibayc.com}
+      - URL_PORT=${URL_PORT:-443}
+      - URL_SCHEME=${URL_SCHEME:-https}
+      - TZ=UTC
     volumes:
-      - ./grafana/config/grafana.ini:/etc/grafana/grafana.ini
-      - ./grafana/provisioning:/etc/grafana/provisioning
-      - grafana_data:/var/lib/grafana
+      - ${ASCIINEMA_DATA_DIR:-/srv/asciinema}/asciinema:/var/lib/asciinema
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
-      - monitoring
+      - app
+    restart: unless-stopped
+
+  caddy:
+    image: docker.io/library/caddy:2-alpine
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - asciinema
+    networks:
       - app
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:3000/api/health || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
-  node-exporter:
-    image: prom/node-exporter
-    ports:
-      - "9100:9100"
-    volumes:
-      - /proc:/host_proc:ro
-      - /sys:/host_sys:ro
-      - /:/rootfs:ro
-    command: --path.rootfs=/
+  cloudflared:
+    image: docker.io/cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - caddy
     networks:
-      - monitoring
-    restart: unless-stopped
-
-  alertmanager:
-    image: prom/alertmanager
-    ports:
-      - "9093:9093"
-    volumes:
-      - ./grafana/provisioning/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml
-    networks:
-      - monitoring
-    restart: unless-stopped
-    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--log.level=info"]
-
-  cadvisor:
-    image: google/cadvisor
-    ports:
-      - "8080:8080"
-    volumes:
-      - /:/rootfs:ro
-      - /var/run:/var/run:ro
-      - /sys:/sys:ro
-      - /var/lib/docker:/var/lib/docker:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks:
-      - monitoring
-    restart: unless-stopped
-    capabilities:
-      - SYS_ADMIN
-    devices:
-      - /dev/kmsg
-
-  pushgateway:
-    image: prom/pushgateway
-    ports:
-      - "9091:9091"
-    networks:
-      - monitoring
+      - app
     restart: unless-stopped
 
 networks:
   app:
     driver: bridge
-  monitoring:
-    driver: bridge
-
-volumes:
-  prometheus_data:
-  grafana_data:

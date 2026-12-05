@@ -1,0 +1,31 @@
+:8080 {
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	@casts {
+		path /a/*.cast
+	}
+
+	handle @casts {
+		header {
+			Access-Control-Allow-Origin "https://me.urdaibayc.com"
+			Access-Control-Allow-Methods "GET, HEAD, OPTIONS"
+			Vary "Origin"
+			Cache-Control "public, max-age=3600"
+		}
+
+		@preflight method OPTIONS
+		respond @preflight 204
+
+		reverse_proxy asciinema:4000 {
+			header_up X-Forwarded-Proto https
+		}
+	}
+
+	handle {
+		reverse_proxy asciinema:4000 {
+			header_up X-Forwarded-Proto https
+		}
+	}
+}

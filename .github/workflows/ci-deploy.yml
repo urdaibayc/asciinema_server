@@ -1,0 +1,98 @@
+name: CI and Deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: asciinema-server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Validate Compose and Caddyfile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run repository validation checks
+        run: ./scripts/validate.sh
+
+      - name: Validate Caddyfile syntax
+        run: |
+          docker run --rm \
+            -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            docker.io/library/caddy:2-alpine \
+            caddy validate --config /etc/caddy/Caddyfile
+
+  deploy:
+    name: Deploy to VPS over SSH
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check VPS deploy secrets
+        id: vps
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          USER: ${{ secrets.VPS_USER }}
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          if [ -n "$HOST" ] && [ -n "$USER" ] && [ -n "$KEY" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping VPS deploy until VPS_HOST, VPS_USER, and VPS_SSH_KEY secrets are configured."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sync files and restart pod over SSH
+        if: steps.vps.outputs.ready == 'true'
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_DEPLOY_DIR: ${{ vars.VPS_DEPLOY_DIR || '/opt/asciinema_server' }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "$VPS_PORT" "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          SSH_OPTS="-i ~/.ssh/id_deploy -p $VPS_PORT -o StrictHostKeyChecking=yes"
+          ssh $SSH_OPTS "$VPS_USER@$VPS_HOST" "mkdir -p '$VPS_DEPLOY_DIR/caddy'"
+          scp -i ~/.ssh/id_deploy -P "$VPS_PORT" compose.yml .env.example "$VPS_USER@$VPS_HOST:$VPS_DEPLOY_DIR/"
+          scp -i ~/.ssh/id_deploy -P "$VPS_PORT" caddy/Caddyfile "$VPS_USER@$VPS_HOST:$VPS_DEPLOY_DIR/caddy/"
+
+          ssh $SSH_OPTS "$VPS_USER@$VPS_HOST" "bash -s" <<EOF
+            set -euo pipefail
+            cd "$VPS_DEPLOY_DIR"
+            if [ ! -f .env ]; then
+              echo "ERROR: $VPS_DEPLOY_DIR/.env is missing on the VPS" >&2
+              exit 1
+            fi
+            if command -v podman >/dev/null 2>&1; then
+              podman compose pull
+              podman compose down
+              podman compose up -d
+            else
+              docker compose pull
+              docker compose up -d --remove-orphans
+            fi
+            for i in \$(seq 1 20); do
+              if curl -fsS http://127.0.0.1:8080/healthz >/dev/null; then
+                exit 0
+              fi
+              sleep 2
+            done
+            exit 1
+          EOF
