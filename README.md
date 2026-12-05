@@ -35,7 +35,7 @@ Lean rootless Podman/Docker Compose stack for self-hosting the official [asciine
   ```
 - Link your CLI (`asciinema auth`) to `https://casts.urdaibayc.com`, upload a recording (`asciinema upload file.cast`), and copy its `.cast` URL (`https://casts.urdaibayc.com/a/<id>.cast`) into `landing/public/casts/index.json`.
 
-## CI / Deploy
+## CI / Deploy (Home Server via Tailscale)
 
 - **Pull requests:** validates `compose.yml`, `caddy/Caddyfile`, and security invariants.
-- **Push to `main`:** re-runs validation, then deploys over SSH to the VPS when `VPS_HOST`, `VPS_USER`, and `VPS_SSH_KEY` secrets are configured in the `production` GitHub environment.
+- **Push to `main`:** re-runs validation, joins your Tailnet via `tailscale/github-action` (`tag:ci`), and deploys over SSH with zero open public ports when `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `VPS_HOST`, `VPS_USER`, and `VPS_SSH_KEY` secrets are configured in the `production` GitHub environment.
