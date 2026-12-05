@@ -94,12 +94,19 @@ jobs:
               podman compose pull
               podman compose down
               podman compose up -d
+              for i in \$(seq 1 20); do
+                if podman exec asciinema_server_postgres_1 pg_isready -U postgres >/dev/null 2>&1; then
+                  break
+                fi
+                sleep 1
+              done
+              podman restart asciinema_server_asciinema_1 >/dev/null
             else
               docker compose pull
               docker compose up -d --remove-orphans
             fi
-            for i in \$(seq 1 20); do
-              if curl -fsS http://127.0.0.1:8080/healthz >/dev/null; then
+            for i in \$(seq 1 25); do
+              if curl -fsS http://127.0.0.1:8080/healthz >/dev/null && curl -fsS http://127.0.0.1:8080/ >/dev/null; then
                 exit 0
               fi
               sleep 2
